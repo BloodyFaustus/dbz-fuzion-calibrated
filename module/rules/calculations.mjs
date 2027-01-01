@@ -2,7 +2,7 @@ import { applyTransformation } from "./transformations.mjs";
 import { highestConditionRating } from "./status-effects.mjs";
 import { calculatePowerCalibration } from "./power-calibration.mjs";
 import { parseKiCost } from "./ki-cost-parser.mjs";
-import { effectValue, readsValueAsPercent, resolveCustomSkillTotal, resolveSkillTotal, resolveValueFormula, selfValueForTarget } from "./value-formula.mjs";
+import { effectValue, keepsDecimals, readsValueAsPercent, resolveCustomSkillTotal, resolveSkillTotal, resolveValueFormula, selfValueForTarget } from "./value-formula.mjs";
 
 export const DBZF_SKILL_CHARACTERISTICS = {
   fighting: "combat",
@@ -112,6 +112,12 @@ export function calculateActorDerivedData(system, actor = system.parent) {
     skill.total = calculateSkillTotal(skill.effectiveRank, skill.value);
   }
 
+  // Dodge action: +50% Evasion until the Phase ends (combat-state.mjs clears the flag).
+  if (skills.evasion) {
+    skills.evasion.dodgeBonus = system.combatState?.pending?.dodge === true ? Math.round(skills.evasion.total * 0.5) : 0;
+    skills.evasion.total += skills.evasion.dodgeBonus;
+  }
+
   const customSkills = Array.isArray(system.customSkills) ? system.customSkills : [];
   for (const customSkill of customSkills) {
     if (!customSkill || typeof customSkill !== "object") continue;
@@ -186,6 +192,7 @@ export function calculateActorDerivedData(system, actor = system.parent) {
   // Charged Ki can never exceed max Ki. Clamp here so a transformation/boost that lowers
   // effective Battle Power (e.g. High Tension, Reduction Form 1) also caps spendable Ki,
   // instead of leaving the old, now over-cap value usable.
+  const storedKi = resources.ki.value;
   resources.ki.value = Math.max(0, Math.min(toNumber(resources.ki.value), toNumber(resources.ki.max)));
   resources.ki.charged = resources.ki.value;
 
@@ -205,8 +212,9 @@ export function calculateActorDerivedData(system, actor = system.parent) {
   resources.ki.max = Math.max(0, toNumber(resources.ki.max));
   // Charged Ki can never exceed max Ki. Clamp here so a transformation/boost that lowers
   // effective Battle Power (e.g. High Tension, Reduction Form 1) also caps spendable Ki,
-  // instead of leaving the old, now over-cap value usable.
-  resources.ki.value = Math.max(0, Math.min(toNumber(resources.ki.value), toNumber(resources.ki.max)));
+  // instead of leaving the old, now over-cap value usable. Clamp the STORED charge, not the value
+  // already cut above: an item effect may have just raised the maximum past that first cap.
+  resources.ki.value = Math.max(0, Math.min(toNumber(storedKi), toNumber(resources.ki.max)));
   resources.ki.charged = resources.ki.value;
 
   // Resolve owned-item costs (%-of-BP and raw) against the now-known effective Battle
@@ -239,7 +247,8 @@ function resolveOwnedItemCosts(actor, battlePowerEffective) {
       delete effect.valueApplied;
       effect.valueResolved = Number.isFinite(applied) ? applied : (resolveValueFormula(effect.valueFormula, actor.system, {
         self: selfValueForTarget(actor.system, effect.target),
-        barePercentLiteral: readsValueAsPercent(effect)
+        barePercentLiteral: readsValueAsPercent(effect),
+        keepDecimals: keepsDecimals(effect)
       }) ?? toNumber(effect.value));
       effect.valueDisplay = formatEffectValue(effect, effect.valueResolved);
     }

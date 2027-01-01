@@ -170,30 +170,34 @@ export const DBZF_CONDITIONS = {
 
 const STATUS_ID_TO_KEY = Object.fromEntries(Object.entries(DBZF_CONDITIONS).map(([key, data]) => [data.id, key]));
 
+// Added to Foundry's own list, never replacing it: the combat tracker's Defeated button looks up
+// "dead" in CONFIG.statusEffects and throws when it is missing.
 export function registerStatusEffects() {
-  CONFIG.statusEffects = Object.values(DBZF_CONDITIONS).map(data => ({
+  const ours = Object.values(DBZF_CONDITIONS).map(data => ({
     id: data.id,
     name: data.name,
     img: data.img,
     description: data.summary
   }));
+  CONFIG.statusEffects = [...CONFIG.statusEffects.filter(effect => !STATUS_ID_TO_KEY[effect.id]), ...ours];
 }
 
 // Actors whose effects the mirror is currently rewriting. The creates and deletes it performs
 // fire preCreate/preDeleteActiveEffect, and those handlers write conditions straight back:
 // without this guard, creating an effect re-entered the mirror before the create had committed
 // (producing a duplicate), and deleting a duplicate cleared the very condition it mirrored.
+// Keyed by uuid: unlinked tokens of one NPC share an actor id, so an id would skip all but one.
 const syncing = new Set();
 
 // Mirror system conditions onto the actor's ActiveEffects so the token HUD reflects them.
 export async function syncConditionStatuses(actor) {
   if (actor?.type !== "character") return;
-  if (syncing.has(actor.id)) return;
-  syncing.add(actor.id);
+  if (syncing.has(actor.uuid)) return;
+  syncing.add(actor.uuid);
   try {
     return await rewriteConditionStatuses(actor);
   } finally {
-    syncing.delete(actor.id);
+    syncing.delete(actor.uuid);
   }
 }
 
@@ -238,7 +242,7 @@ export async function onToggleStatusEffect(actor, statusId, active) {
   const key = STATUS_ID_TO_KEY[statusId];
   if (!key || actor?.type !== "character") return false;
   // Ignore effects the mirror itself is adding or removing; only a real HUD toggle counts.
-  if (syncing.has(actor.id)) return false;
+  if (syncing.has(actor.uuid)) return false;
   const current = actor.system.combatState?.activeConditions ?? [];
   const match = current.find(condition => condition.key === key);
   if (active && !match) {

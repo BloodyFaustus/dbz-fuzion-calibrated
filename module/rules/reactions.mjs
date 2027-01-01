@@ -1,9 +1,11 @@
 import { chargeKi, getChargedKi, spendKi } from "./ki.mjs";
-import { spendAction, spendReaction, setPending } from "./combat-state.mjs";
+import { hasReaction, spendAction, spendReaction, setPending } from "./combat-state.mjs";
 import { parseKiCost } from "./ki-cost-parser.mjs";
 import { applyDamageToTarget } from "./damage.mjs";
-import { applyChatDamage } from "./chat-damage.mjs";
+import { alreadyResolved, applyChatDamage, findApplication, recordApplication } from "./chat-damage.mjs";
 import { evaluateDicePool } from "./dice-pool.mjs";
+import { DBZF_QUALITIES, embeddedQualityKiCost } from "./qualities.mjs";
+import { activeSpeciesItem } from "./recovery.mjs";
 
 const REACTION_INFO = {
   allOut: {
@@ -100,12 +102,15 @@ function reactionPrompt({ title, content, submit }) {
 
 export async function openCounterblastDialog(actor) {
   const techniques = actor.items.filter(item => item.type === "technique");
+  const attacks = recentAttackMessages(actor);
   const content = `
     <div class="dbzf-attack-dialog dbzf-dialog-form">
+      ${attackSelect(attacks)}
       <label><span>Incoming Total</span><input type="number" name="dc" value="20" min="0" /></label>
       <label><span>Incoming Name</span><input type="text" name="incomingName" value="Incoming Ki Attack" /></label>
       <label><span>Incoming Damage Total</span><input type="number" name="incomingDamage" value="0" min="0" /></label>
       <label><span>Incoming Effects / Qualities</span><input type="text" name="incomingQualities" value="" /></label>
+      <label class="dbzf-inline-check"><input type="checkbox" name="halfDamage" /><span>I take half damage from this (Area secondary target)</span></label>
       <label><span>Technique</span><select name="techniqueId"><option value="">None</option>${techniques.map(technique => `<option value="${technique.id}">${escapeHtml(technique.name)}</option>`).join("")}</select></label>
       <label><span>Extra Ki</span><input type="number" name="extraKi" value="0" min="0" title="Costs this much extra Ki and adds +1 counter damage die per 10" /></label>
       <label><span>Check Modifier</span><input type="number" name="checkModifier" value="0" title="Flat bonus or penalty added to the Counterblast check" /></label>
@@ -121,13 +126,24 @@ export async function openCounterblastDialog(actor) {
     const data = Object.fromEntries(formData.entries());
     data.useTechniqueCost = formData.has("useTechniqueCost");
     data.calledName = formData.has("calledName");
+    data.areaSecondary = formData.has("halfDamage");
+    data.messageId = attacks[data.attackIndex]?.message.id ?? "";
     return rollCounterblast(actor, data);
   };
+  const activate = html => onAttackPicked(html, attacks, (entry, field) => {
+    if (!entry) return;
+    field("dc").value = totalWithoutHoming(entry.attack);
+    field("incomingName").value = entry.attack.attackName || "Incoming Ki Attack";
+    field("incomingDamage").value = entry.attack.zeroDamage ? 0 : entry.rawDamage;
+    field("incomingQualities").value = qualityText(entry.attack.qualityRatings);
+    field("halfDamage").checked = entry.secondary;
+  });
 
   if (foundry.applications?.api?.DialogV2) {
     return foundry.applications.api.DialogV2.confirm({
       window: { title: "Counterblast" },
       content,
+      render: (event, dialog) => activate(dialog.element),
       yes: { label: "Counterblast", callback: (event, button, dialog) => submit(dialog.element) },
       no: { label: "Cancel" }
     });
@@ -141,6 +157,7 @@ export async function openCounterblastDialog(actor) {
         counterblast: { label: "Counterblast", callback: html => resolve(submit(html[0])) },
         cancel: { label: "Cancel", callback: () => resolve(null) }
       },
+      render: html => activate(html[0]),
       default: "counterblast"
     }).render(true);
   });
@@ -165,31 +182,54 @@ export function openBlockDialog(actor) {
 }
 
 export async function rollBlock(actor, data = {}) {
-  if (!await spendReaction(actor)) return null;
+  if (incomingResolved(actor, data) || !await spendReaction(actor)) return null;
   const penalty = data.weapon ? -20 : 0;
   return resolveNegationReaction(actor, "block", Number(actor.system.skills.body.total || 0) + penalty, data);
 }
 
 // Shared form for damage-negating/absorbing reactions (Deflect, Block, Parry, Nullify):
-// capture the incoming attack roll total and its raw damage, plus reaction-specific fields.
+// pick the incoming attack card, or type its roll total and raw damage by hand.
 function openNegationDialog(actor, { title, hint = "", extraFieldsHtml = "", run }) {
+  const attacks = recentAttackMessages(actor);
   const content = `
     <div class="dbzf-attack-dialog dbzf-dialog-form">
+      ${attackSelect(attacks)}
       <label><span>Incoming Attack Total</span><input type="number" name="dc" value="20" min="0" /></label>
       <label><span>Incoming Raw Damage</span><input type="number" name="incomingDamage" value="0" min="0" /></label>
+      <label class="dbzf-inline-check"><input type="checkbox" name="halfDamage" /><span>I take half damage from this (Area secondary target)</span></label>
       ${extraFieldsHtml}
       ${hint ? `<p class="dbzf-dialog-hint">${hint}</p>` : ""}
     </div>
   `;
+  // Picking a card fills the fields in. The total stays editable for a GM ruling; the damage is
+  // the card's own, because the card is what gets applied.
+  const activate = html => onAttackPicked(html, attacks, (entry, field) => {
+    field("incomingDamage").disabled = !!entry;
+    if (!entry) return;
+    field("dc").value = totalWithoutHoming(entry.attack);
+    field("incomingDamage").value = entry.rawDamage;
+    field("halfDamage").checked = entry.secondary;
+    if (field("weapon")) field("weapon").checked = entry.attack.attackType === "weapon";
+  });
   const submit = async html => {
     const form = html instanceof HTMLFormElement ? html : html.querySelector("form");
     const data = Object.fromEntries(new FormData(form).entries());
-    return run({ dc: Number(data.dc || 0), incomingDamage: Number(data.incomingDamage || 0), data, form, autoApply: true });
+    const entry = attacks[data.attackIndex];
+    return run({
+      dc: Number(data.dc || 0),
+      incomingDamage: entry ? entry.rawDamage : Number(data.incomingDamage || 0),
+      messageId: entry?.message.id ?? "",
+      areaSecondary: form.querySelector('[name="halfDamage"]').checked,
+      data,
+      form,
+      autoApply: true
+    });
   };
   if (foundry.applications?.api?.DialogV2) {
     return foundry.applications.api.DialogV2.confirm({
       window: { title },
       content,
+      render: (event, dialog) => activate(dialog.element),
       yes: { label: title, callback: (event, button, dialog) => submit(dialog.element) },
       no: { label: "Cancel" }
     });
@@ -198,8 +238,65 @@ function openNegationDialog(actor, { title, hint = "", extraFieldsHtml = "", run
     title,
     content,
     buttons: { go: { label: title, callback: html => resolve(submit(html[0])) }, cancel: { label: "Cancel", callback: () => resolve(null) } },
+    render: html => activate(html[0]),
     default: "go"
   }).render(true));
+}
+
+// Dropdown of recent attack cards, starting on the newest one that targeted this character.
+function attackSelect(attacks) {
+  const selected = Math.max(0, attacks.findIndex(entry => entry.targeted));
+  const options = attacks.map((entry, index) => `<option value="${index}" ${index === selected ? "selected" : ""}>${escapeHtml(entry.label)}</option>`).join("");
+  return `<label><span>Incoming Attack</span><select name="attackIndex">${options}<option value="manual">Manual entry (no attack card)</option></select></label>`;
+}
+
+// Run `fill(entry, field)` now and whenever another card is picked; manual entry has no `entry`.
+function onAttackPicked(html, attacks, fill) {
+  const field = name => html.querySelector(`[name="${name}"]`);
+  const update = () => fill(attacks[field("attackIndex").value], field);
+  field("attackIndex").addEventListener("change", update);
+  update();
+}
+
+// Homing only helps against Evasion, and none of these Reactions roll Evasion.
+function totalWithoutHoming(attack) {
+  return Number(attack.attackTotal || 0) - Number(attack.homingTotal || 0);
+}
+
+// An attack's final ratings as text, so typed and embedded qualities are both included.
+function qualityText(ratings = {}) {
+  return Object.entries(ratings ?? {})
+    .filter(([, rating]) => Number(rating) > 0)
+    .map(([key, rating]) => `${DBZF_QUALITIES[key]?.label ?? key} ${rating}`)
+    .join("; ");
+}
+
+// The attack card a Reaction answers, when one was picked.
+function incomingCard(data) {
+  const message = data.messageId ? game.messages.get(data.messageId) : null;
+  return message?.getFlag("dbz-fuzion-calibrated", "attack") ? message : null;
+}
+
+// Checked before spending anything: the GM may have applied the card while the dialog was open.
+function incomingResolved(actor, data) {
+  const message = incomingCard(data);
+  return !!message && alreadyResolved(message, actor);
+}
+
+// Apply the attack this Reaction failed to stop, or only reduced. A card brings its own qualities
+// and is marked as applied; a typed-in number is plain damage.
+async function landIncoming(actor, data, { sourceName, kiDeflection = null }) {
+  if (!data.autoApply) return null;
+  const areaSecondary = data.areaSecondary === true;
+  const message = incomingCard(data);
+  if (message) return applyChatDamage(message, { targetActor: actor, areaSecondary, kiDeflection });
+  const incomingDamage = Math.max(0, Number(data.incomingDamage || 0));
+  return incomingDamage > 0 ? applyDamageToTarget(actor, incomingDamage, { sourceName, areaSecondary, kiDeflection }) : null;
+}
+
+function describeHit(result) {
+  if (result.effectsOnly) return "takes the attack's effects, no damage";
+  return `takes ${result.effectiveDamage} damage (${result.hitsBefore} -> ${result.hitsAfter} HITs)`;
 }
 
 // "Negate on success, take the hit on failure" resolver shared by Deflect, Block and Parry.
@@ -207,19 +304,17 @@ async function resolveNegationReaction(actor, key, skillTotal, data = {}) {
   const roll = await new Roll(`3d6 + ${Number(skillTotal || 0)}`).evaluate();
   const hasDc = Number.isFinite(Number(data.dc));
   const success = hasDc ? roll.total >= Number(data.dc) : null;
-  const incomingDamage = Math.max(0, Number(data.incomingDamage || 0));
+  const name = REACTION_INFO[key]?.name ?? key;
 
   let damageApplication = null;
   let outcome;
   if (success === true) {
     outcome = "Negated: incoming attack stopped (0 damage).";
+    const message = incomingCard(data);
+    if (message) await recordApplication(message, { targetUuid: actor.uuid, targetName: actor.name, negatedBy: name });
   } else if (success === false) {
-    if (data.autoApply && incomingDamage > 0) {
-      damageApplication = await applyDamageToTarget(actor, incomingDamage, { sourceName: `${REACTION_INFO[key]?.name ?? key} (failed)` });
-      outcome = `Failed: takes ${damageApplication.effectiveDamage} damage (${damageApplication.hitsBefore} -> ${damageApplication.hitsAfter} HITs).`;
-    } else {
-      outcome = "Failed: the attack lands.";
-    }
+    damageApplication = await landIncoming(actor, data, { sourceName: `${name} (failed)` });
+    outcome = damageApplication ? `Failed: ${describeHit(damageApplication)}.` : "Failed: the attack lands.";
   }
 
   await ChatMessage.create({
@@ -240,13 +335,13 @@ async function resolveNegationReaction(actor, key, skillTotal, data = {}) {
 export function openDeflectDialog(actor) {
   return openNegationDialog(actor, {
     title: "Deflect",
-    hint: `Mind vs the incoming Ki attack. Success negates it; failure applies the damage to ${escapeHtml(actor.name)}.`,
+    hint: `Mind vs the incoming Ki attack. Success negates it; failure applies the damage to ${escapeHtml(actor.name)}. Homing does not count against Deflect.`,
     run: data => rollDeflect(actor, data)
   });
 }
 
 export async function rollDeflect(actor, data = {}) {
-  if (!await spendReaction(actor)) return null;
+  if (incomingResolved(actor, data) || !await spendReaction(actor)) return null;
   return resolveNegationReaction(actor, "deflect", actor.system.skills.mind.total, data);
 }
 
@@ -288,7 +383,7 @@ function recentAttackMessages(actor, limit = 8) {
   const actorUuids = new Set([actor.uuid]);
   for (const token of actor.getActiveTokens?.() ?? []) if (token.actor?.uuid) actorUuids.add(token.actor.uuid);
   return game.messages.contents
-    .filter(message => message.getFlag("dbz-fuzion-calibrated", "attack"))
+    .filter(message => message.getFlag("dbz-fuzion-calibrated", "attack") && !findApplication(message, actor.uuid))
     .slice(-limit)
     .reverse()
     .map(message => {
@@ -368,6 +463,7 @@ export async function rollKiBarrier(actor, data = {}) {
     ui.notifications.warn(`${actor.name} cannot form a Ki Barrier - needs charged Ki and Power/Mind skill.`);
     return null;
   }
+  if (data.applyDamage !== false && incomingResolved(actor, data)) return null;
   if (!await spendReaction(actor)) return null;
   const spent = await spendKi(actor, dice * 10);
   if (!spent.ok) return null;
@@ -412,11 +508,10 @@ export function openNullifyDialog(actor) {
 }
 
 export async function rollNullify(actor, data = {}) {
-  if (!await spendReaction(actor)) return null;
+  if (incomingResolved(actor, data) || !await spendReaction(actor)) return null;
   const roll = await new Roll(`3d6 + ${Number(actor.system.skills.fighting.total || 0)}`).evaluate();
   const hasDc = Number.isFinite(Number(data.dc));
   const success = hasDc ? roll.total >= Number(data.dc) : null;
-  const incomingDamage = Math.max(0, Number(data.incomingDamage || 0));
 
   let barrier = 0;
   let barrierRoll = null;
@@ -428,22 +523,16 @@ export async function rollNullify(actor, data = {}) {
     const barrierPool = dice > 0 ? await evaluateDicePool(dice, 6) : null;
     barrierRoll = barrierPool?.displayRoll ?? null;
     barrier = Number(barrierPool?.total || 0);
-    if (data.autoApply && incomingDamage > 0) {
-      damageApplication = await applyDamageToTarget(actor, incomingDamage, {
-        kiDeflection: { blocked: barrier, formula: barrierRoll?.formula ?? "", result: barrierRoll?.result ?? barrierRoll?.formula ?? "" },
-        sourceName: "Nullify barrier"
-      });
-      outcome = `Success: Fighting barrier ${barrier} reduces the blast; takes ${damageApplication.effectiveDamage} damage.`;
-    } else {
-      outcome = `Success: Fighting barrier of ${barrier} formed.`;
-    }
+    damageApplication = await landIncoming(actor, data, {
+      kiDeflection: { blocked: barrier, formula: barrierRoll?.formula ?? "", result: barrierRoll?.result ?? barrierRoll?.formula ?? "" },
+      sourceName: "Nullify barrier"
+    });
+    outcome = damageApplication
+      ? `Success: Fighting barrier ${barrier} reduces the blast; ${describeHit(damageApplication)}.`
+      : `Success: Fighting barrier of ${barrier} formed.`;
   } else if (success === false) {
-    if (data.autoApply && incomingDamage > 0) {
-      damageApplication = await applyDamageToTarget(actor, incomingDamage, { sourceName: "Nullify (failed)" });
-      outcome = `Failed: takes ${damageApplication.effectiveDamage} damage.`;
-    } else {
-      outcome = "Failed: the attack lands.";
-    }
+    damageApplication = await landIncoming(actor, data, { sourceName: "Nullify (failed)" });
+    outcome = damageApplication ? `Failed: ${describeHit(damageApplication)}.` : "Failed: the attack lands.";
   }
 
   await ChatMessage.create({
@@ -471,7 +560,7 @@ export function openParryDialog(actor) {
 }
 
 export async function rollParry(actor, data = {}) {
-  if (!await spendReaction(actor)) return null;
+  if (incomingResolved(actor, data) || !await spendReaction(actor)) return null;
   const mode = data.mode ?? "weapon";
   const total = mode === "weapon"
     ? Number(actor.system.skills.weapon.total || 0)
@@ -483,7 +572,16 @@ export async function rollParry(actor, data = {}) {
 
 export async function rollQuickCharge(actor, data = {}) {
   const combined = data.combined === true;
+  // Check everything that can refuse the charge before spending anything on it.
+  if (activeSpeciesItem(actor)?.system?.kiChargeMode === "androidLimited") {
+    ui.notifications.warn(`${actor.name} cannot charge Ki normally.`);
+    return null;
+  }
   if (combined) {
+    if (!hasReaction(actor)) {
+      ui.notifications.warn(`${actor.name} has no reaction available.`);
+      return null;
+    }
     if (!await spendAction(actor)) return null;
     if (!await spendReaction(actor)) return null;
   } else if (!await spendReaction(actor)) return null;
@@ -498,9 +596,14 @@ export async function rollQuickCharge(actor, data = {}) {
 }
 
 export async function rollCounterblast(actor, data = {}) {
+  if (incomingResolved(actor, data)) return null;
+  const incoming = incomingCard(data);
   const dc = Number(data.dc || 0);
   const technique = data.techniqueId ? actor.items.get(data.techniqueId) : null;
-  const techniqueCost = technique && data.useTechniqueCost !== false ? resolvedTechniqueCost(actor, technique) : Number(data.techniqueCost || 0);
+  const embeddedQualities = technique?.system?.embeddedQualities ?? [];
+  const techniqueCost = technique && data.useTechniqueCost !== false
+    ? resolvedTechniqueCost(actor, technique) + embeddedQualityKiCost(embeddedQualities, actor.system.resources?.ki?.max ?? 0)
+    : Number(data.techniqueCost || 0);
   const techniqueTags = technique?.system?.tags || "";
   const techniqueQualities = technique?.system?.qualities || "";
   if (technique && !["power", "magic", "custom"].includes(technique.system?.attackType) && !String(techniqueTags).toLowerCase().includes("counter")) {
@@ -523,9 +626,15 @@ export async function rollCounterblast(actor, data = {}) {
   const skillHalf = Math.floor((Number(actor.system.skills.mind.total || 0) + Number(actor.system.skills.power.total || 0)) / 2);
   const formula = `3d6 + ${skillHalf} + ${calledNameBonus} + ${checkModifier}`;
   const roll = await new Roll(formula).evaluate();
+  // The card says who attacked. A targeted token still wins when it is that same character, since
+  // an attack rolled from an unlinked NPC's world sheet should hit the token on the map.
+  const attacker = incoming ? await fromUuid(incoming.getFlag("dbz-fuzion-calibrated", "attack").actorUuid) : null;
+  const targeted = selectedTargetActor();
+  const successTarget = !attacker || (targeted && isSameCharacter(targeted, attacker)) ? targeted : attacker;
   const outcome = await resolveCounterblastOutcome(actor, {
     ...data,
     dc,
+    successTarget,
     rollTotal: roll.total,
     technique,
     techniqueQualities,
@@ -537,8 +646,7 @@ export async function rollCounterblast(actor, data = {}) {
   // On failure the combined blast backlashes onto the counterblaster (by design). On SUCCESS it
   // must hit the attacker, never the counterblaster: targeting yourself was applying your own
   // blast to you and reading as "it targets the user automatically".
-  const successTarget = selectedTargetActor();
-  const selfTargeted = successTarget && successTarget.id === actor.id;
+  const selfTargeted = successTarget && isSameCharacter(successTarget, actor);
   if (outcome.success && selfTargeted) {
     ui.notifications.warn(`${actor.name} is their own target; target the attacker to apply the Counterblast.`);
   }
@@ -547,8 +655,10 @@ export async function rollCounterblast(actor, data = {}) {
   if (damageTarget && outcome.combinedDamage > 0) {
     const application = await applyDamageToTarget(damageTarget, outcome.combinedDamage, {
       qualities: outcome.combinedQualities,
+      embeddedQualities,
       sourceName: "Counterblast"
     });
+    if (incoming && application && !outcome.success) await recordApplication(incoming, { targetUuid: actor.uuid, targetName: actor.name, result: application });
     // A player's blast against the attacker is applied by the GM's client; if that could not
     // happen (no GM connected) there is no result to report.
     appliedDamage = application
@@ -557,6 +667,7 @@ export async function rollCounterblast(actor, data = {}) {
   } else {
     appliedDamage = outcome.success ? "Success - select a target to apply the combined blast." : "No damage to apply.";
   }
+  if (incoming && outcome.success) await recordApplication(incoming, { targetUuid: actor.uuid, targetName: actor.name, negatedBy: "Counterblast" });
 
   await ChatMessage.create({
     speaker: ChatMessage.getSpeaker({ actor }),
@@ -579,6 +690,7 @@ export async function rollCounterblast(actor, data = {}) {
       technique: technique?.name || "None",
       tags: [data.tags, techniqueTags].filter(Boolean).join(", "),
       qualities: [data.qualities, techniqueQualities].filter(Boolean).join("; "),
+      embeddedQualities: embeddedQualities.map(quality => `${quality.name || quality.key} ${quality.rating || 1}`).join("; "),
       baseCost,
       techniqueCost,
       extraKi: Number(data.extraKi || 0),
@@ -602,15 +714,15 @@ export async function resolveCounterblastOutcome(actor, data = {}) {
   });
   const counterPool = counterDamageDice > 0 ? await evaluateDicePool(counterDamageDice, 6) : null;
   const counterDamageRoll = counterPool?.displayRoll ?? null;
-  const incomingDamage = Math.max(0, Number(data.incomingDamage || 0));
+  const incomingDamage = Math.floor(Math.max(0, Number(data.incomingDamage || 0)) / (data.areaSecondary === true ? 2 : 1));
   const counterDamage = Number(counterPool?.total || 0);
   const combinedDamage = incomingDamage + counterDamage;
   const counterQualities = [data.qualities, technique?.system?.qualities].filter(Boolean).join("; ");
   const combinedQualities = [data.incomingQualities, counterQualities].filter(Boolean).join("; ");
   // On success the blast hits the ATTACKER. If the counterblaster has themselves targeted there is
   // no valid recipient, so report that rather than naming them as the victim of their own blast.
-  const successTarget = selectedTargetActor();
-  const resultTarget = success ? (successTarget && successTarget.id !== actor.id ? successTarget : null) : actor;
+  const successTarget = data.successTarget ?? selectedTargetActor();
+  const resultTarget = success ? (successTarget && !isSameCharacter(successTarget, actor) ? successTarget : null) : actor;
   return {
     success,
     counterDamageDice,
@@ -632,6 +744,12 @@ export function counterblastDamageDice(actor, data = {}) {
   const techniqueDice = Number(technique?.system?.extraDice || 0);
   const kiDice = Math.floor(Math.max(0, Number(data.extraKi || 0)) / 10);
   return Math.max(0, Math.round(base + techniqueDice + Number(data.bonusDice || 0) + kiDice));
+}
+
+// Unlinked copies of one NPC share an actor id, so two of them are only the same by uuid. A world
+// actor's own sheet still counts every token of that actor as itself.
+function isSameCharacter(target, actor) {
+  return target.uuid === actor.uuid || (!actor.isToken && target.id === actor.id);
 }
 
 function selectedTargetActor() {
@@ -664,13 +782,15 @@ export async function rollSlipFree(actor, data = {}) {
   const actionMode = data.mode === "action";
   if (actionMode ? !await spendAction(actor) : !await spendReaction(actor)) return null;
   const multiplier = actionMode ? 1.5 : 1.25;
-  return rollVs(actor, "slipFree", `3d6 + ${Math.round(Number(actor.system.skills.evasion.total || 0) * multiplier)}`, data.dc, { mode: actionMode ? "Action" : "Reaction", multiplier });
+  // Dodge only helps against attacks, so its bonus is taken back out before this multiplier.
+  const evasion = Number(actor.system.skills.evasion.total || 0) - Number(actor.system.skills.evasion.dodgeBonus || 0);
+  return rollVs(actor, "slipFree", `3d6 + ${Math.round(evasion * multiplier)}`, data.dc, { mode: actionMode ? "Action" : "Reaction", multiplier });
 }
 
 export async function rollBreakFree(actor) {
   if (!await spendReaction(actor)) return null;
   await setPending(actor, "breakFree", true);
-  return chat(actor, "breakFree", `${actor.name} gains +50% Body for the next escape attempt.`, {
+  return chat(actor, "breakFree", `${actor.name} gains +50% on their next Body check to escape.`, {
     resource: "Reaction spent",
     effect: "Pending Break Free flag set"
   });

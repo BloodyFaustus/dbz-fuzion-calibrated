@@ -22,7 +22,7 @@ export async function activateBoost(actor, boost, { render = false } = {}) {
   }
   const kiCost = Math.max(0, Number(boost.system.costResolved || 0));
   const chargedKi = getChargedKi(actor);
-  if (kiCost > chargedKi) {
+  if (kiCost + instantHealKiCost(boost) > chargedKi) {
     ui.notifications.warn(`${actor.name} does not have enough charged Ki to activate ${boost.name}.`);
     return null;
   }
@@ -53,12 +53,21 @@ export async function activateBoost(actor, boost, { render = false } = {}) {
 // resources.hits.value / resources.tempHits.value applies as a one-time heal the moment the
 // item is activated, spending each effect's resolved Ki cost. This is the supported way to
 // "recover current HITs through effects" (e.g. a Majin regeneration trait).
+const healTargets = { "resources.hits.value": "hits", "resources.tempHits.value": "tempHits" };
+
+function instantHealEffects(item) {
+  return (item.system.effects ?? []).filter(effect => effect?.enabled && healTargets[effect.target]);
+}
+
+function instantHealKiCost(item) {
+  return instantHealEffects(item).reduce((sum, effect) => sum + Math.max(0, Number(effect.kiCostResolved || 0)), 0);
+}
+
 export async function applyItemInstantHeals(actor, item, { render = false } = {}) {
-  const healTargets = { "resources.hits.value": "hits", "resources.tempHits.value": "tempHits" };
-  const healEffects = (item.system.effects ?? []).filter(effect => effect?.enabled && healTargets[effect.target]);
+  const healEffects = instantHealEffects(item);
   if (!healEffects.length) return [];
 
-  const kiCost = healEffects.reduce((sum, effect) => sum + Math.max(0, Number(effect.kiCostResolved || 0)), 0);
+  const kiCost = instantHealKiCost(item);
   if (kiCost > getChargedKi(actor)) {
     ui.notifications.warn(`${actor.name} needs ${kiCost} charged Ki to resolve ${item.name}.`);
     return [];
@@ -78,7 +87,9 @@ export async function applyItemInstantHeals(actor, item, { render = false } = {}
     else if (effect.mode === "multiply") next = current * value;
     else if (effect.mode === "percent") next = current + (max * (value / 100));
     else next = current + value;
-    next = Math.min(max, Math.max(0, Math.round(next)));
+    // HITs can be negative. A heal climbs up from there instead of jumping straight to 0, and an
+    // effect never drags a character below 0 (or below where they already were).
+    next = Math.min(max, Math.max(Math.min(0, current), Math.round(next)));
     updates[key] = next;
     summary.push(`${pool === "tempHits" ? "Temp HITs" : "HITs"} ${current} -> ${next}`);
   }

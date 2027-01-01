@@ -4,8 +4,8 @@ import { parseQualityRatings } from "./qualities.mjs";
 
 export { parseQualityRatings } from "./qualities.mjs";
 
-export function homingAttackBonusDice(qualitiesText, { attackType, defenseType = "evasion", embeddedQualities = [] } = {}) {
-  if (attackType !== "power" || defenseType === "deflect") return 0;
+export function homingAttackBonusDice(qualitiesText, { defenseType = "evasion", embeddedQualities = [] } = {}) {
+  if (defenseType === "deflect") return 0;
   return parseQualityRatings(qualitiesText, embeddedQualities).homing * 3;
 }
 
@@ -182,10 +182,14 @@ async function applyMultiDamageToTarget(targetActor, rawDamage, options = {}) {
   const extraStrikes = Math.max(0, Number(roll.total || 0));
   const hits = [];
   let totalEffectiveDamage = 0;
+  // One barrier covers the whole attack: what it spends on a strike is gone for the next.
+  let barrierLeft = Math.max(0, Number(options.kiDeflection?.blocked ?? 0));
 
   for (let index = 0; index <= extraStrikes; index++) {
     const strikeRaw = Math.floor(Number(rawDamage || 0) / (2 ** index));
-    const result = await applyDamageToTarget(targetActor, strikeRaw, { ...options, ignoreMulti: true, skipConditions: true, sourceName: `${options.sourceName || "Attack"} Strike ${index + 1}` });
+    const result = await applyDamageToTarget(targetActor, strikeRaw, { ...options, ignoreMulti: true, skipConditions: true, sourceName: `${options.sourceName || "Attack"} Strike ${index + 1}`,
+      kiDeflection: options.kiDeflection ? { ...options.kiDeflection, blocked: barrierLeft } : null });
+    barrierLeft = Math.max(0, barrierLeft - Number(result.preDeflectionRawDamage || 0));
     hits.push(result);
     totalEffectiveDamage += Number(result.effectiveDamage || 0);
   }
@@ -193,7 +197,7 @@ async function applyMultiDamageToTarget(targetActor, rawDamage, options = {}) {
   const first = hits[0] ?? {};
   const last = hits.at(-1) ?? {};
   const conditionsApplied = [];
-  if (totalEffectiveDamage > 0 && options.skipConditions !== true) {
+  if ((last.effectsOnly || totalEffectiveDamage > 0) && options.skipConditions !== true) {
     conditionsApplied.push(...await applyAttackConditions(targetActor, options.qualityRatings ?? {}, rawDamage, options.sourceName || "Attack"));
   }
 
@@ -204,6 +208,7 @@ async function applyMultiDamageToTarget(targetActor, rawDamage, options = {}) {
     // `last` carries the FINAL strike's halved raw as originalRawDamage, which made the card report
     // a nonsense "original" for any Multi attack. The original is the damage the attack rolled.
     originalRawDamage: Math.round(Number(rawDamage || 0)),
+    kiDeflection: options.kiDeflection ?? null,
     effectiveDamage: totalEffectiveDamage,
     tempHitsBefore: first.tempHitsBefore ?? 0,
     hitsBefore: first.hitsBefore ?? 0,

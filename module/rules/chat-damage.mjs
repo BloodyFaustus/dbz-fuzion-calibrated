@@ -1,6 +1,21 @@
 import { applyDamageToTarget } from "./damage.mjs";
 import { needsGmRelay, requestGmAction } from "./gm-relay.mjs";
 
+// Each character resolves an attack card once, by taking it or by stopping it with a Reaction.
+export function findApplication(message, actorUuid) {
+  return (message.getFlag("dbz-fuzion-calibrated", "applications") ?? []).find(application => application.targetUuid === actorUuid) ?? null;
+}
+
+// Warns and returns true when this character has already resolved this attack.
+export function alreadyResolved(message, actor) {
+  const previous = findApplication(message, actor.uuid);
+  if (!previous) return false;
+  ui.notifications.warn(previous.negatedBy
+    ? `${actor.name} already stopped this attack with ${previous.negatedBy}.`
+    : `${actor.name} has already received this damage.`);
+  return true;
+}
+
 export async function applyChatDamage(message, options = {}) {
   const attack = message.getFlag("dbz-fuzion-calibrated", "attack");
   if (!attack) {
@@ -11,11 +26,7 @@ export async function applyChatDamage(message, options = {}) {
   const targetActor = options.targetActor ?? selectedTargetActor();
   if (!targetActor) return null;
 
-  const applications = message.getFlag("dbz-fuzion-calibrated", "applications") ?? [];
-  if (applications.some(application => application.targetUuid === targetActor.uuid)) {
-    ui.notifications.warn(`${targetActor.name} has already received this damage.`);
-    return null;
-  }
+  if (alreadyResolved(message, targetActor)) return null;
 
   // A caller (e.g. the Ki Barrier reaction) can pass a pre-rolled kiDeflection to reduce this
   // attack; otherwise fall back to the target's own Ki Deflection quality prompt.
@@ -175,7 +186,8 @@ async function promptKiDeflection(actor, attack, options = {}) {
 
 function isEnergyAttack(attack) {
   if (attack.attackType === "power") return true;
-  const text = `${attack.tags || ""} ${attack.qualitiesText || ""} ${attack.attackName || ""}`.toLowerCase();
+  // "Full Power" is a quality any attack can carry; it does not make a punch a Ki attack.
+  const text = `${attack.tags || ""} ${attack.qualitiesText || ""} ${attack.attackName || ""}`.toLowerCase().replace(/full\s*power/g, "");
   return /\b(ki|energy|power|blast|beam)\b/.test(text);
 }
 

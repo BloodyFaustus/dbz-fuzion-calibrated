@@ -158,7 +158,7 @@ export class CharacterData extends foundry.abstract.TypeDataModel {
         recovery: new fields.SchemaField({
           phasesRequired: new fields.NumberField({ required: true, nullable: false, integer: true, min: 1, initial: 4 }),
           // When true (default) an active species with its own regeneration cadence overrides
-          // phasesRequired (Namekians every phase, Majin Boo lineage every 2 phases).
+          // phasesRequired (Namekians and the Majin Boo lineage, every phase).
           useSpeciesPhases: new fields.BooleanField({ required: true, nullable: false, initial: true }),
           hitMode: new fields.StringField({ required: true, nullable: false, initial: "species" }),
           flatHits: new fields.NumberField({ required: true, nullable: false, integer: true, initial: 0 }),

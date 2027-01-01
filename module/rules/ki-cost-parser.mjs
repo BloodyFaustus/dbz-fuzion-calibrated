@@ -4,7 +4,8 @@ export function parseKiCost(rawCost, battlePower = 0, { warn = true } = {}) {
   const raw = String(rawCost ?? "").trim();
   if (!raw) return 0;
 
-  const normalized = raw.replace(/\s+/g, "");
+  // "1,870" is 1870: without this the whole term was unreadable and the cost became 0.
+  const normalized = raw.replace(/\s+/g, "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1");
   const terms = normalized.split("+").filter(Boolean);
   let total = 0;
   const invalidTerms = [];

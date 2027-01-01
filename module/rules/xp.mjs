@@ -109,7 +109,7 @@ export async function openXpEncounterTool() {
   if (!picked) return null;
 
   const sideA = dedupeActors(picked.sideA);
-  const sideB = dedupeActors(picked.sideB).filter(actor => !sideA.some(other => other.id === actor.id));
+  const sideB = dedupeActors(picked.sideB).filter(actor => !sideA.some(other => other.uuid === actor.uuid));
   if (!sideA.length && !sideB.length) {
     ui.notifications.warn("Select at least one participant for the Fight XP report.");
     return null;
@@ -123,11 +123,12 @@ export async function openXpEncounterTool() {
   return report;
 }
 
+// By uuid: each unlinked copy of an NPC is its own opponent even though they share an actor id.
 function dedupeActors(actors = []) {
   const seen = new Set();
   return actors.filter(actor => {
-    if (!actor?.id || seen.has(actor.id)) return false;
-    seen.add(actor.id);
+    if (!actor?.uuid || seen.has(actor.uuid)) return false;
+    seen.add(actor.uuid);
     return true;
   });
 }

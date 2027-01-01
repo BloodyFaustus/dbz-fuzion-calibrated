@@ -5,6 +5,14 @@ import { embeddedQualityKiCost, modifierCapacityForAttack, normalModifierCount, 
 import { evaluateDicePool } from "./dice-pool.mjs";
 import { effectValue } from "./value-formula.mjs";
 
+// Attack special modifiers add this fraction of the ability total again to damage dice.
+const SPECIAL_FRACTIONS = { super: 0.25, fullPower: 0.5, true: 1 };
+
+function specialFraction(...ratingSets) {
+  return Object.entries(SPECIAL_FRACTIONS)
+    .reduce((sum, [key, fraction]) => sum + (ratingSets.some(ratings => ratings[key] > 0) ? fraction : 0), 0);
+}
+
 const ATTACK_CONFIG = {
   fighting: {
     label: "Fighting Attack",
@@ -150,7 +158,8 @@ export async function rollAttack(actor, attackType, data = {}) {
   }
   const embeddedQualities = data.embeddedQualities ?? [];
   const qualityKiCost = embeddedQualityKiCost(embeddedQualities, actor.system.resources?.ki?.max ?? actor.system.resources?.battlePower?.effective ?? 0);
-  const damageKiSpent = Math.max(0, Number(data.damageKiSpent ?? data.kiSpent ?? 0));
+  // Ki buys at most one die per point of skill total, so never charge for Ki past that cap.
+  const damageKiSpent = Math.min(Math.max(0, Number(data.damageKiSpent ?? data.kiSpent ?? 0)), Math.max(0, Number(skill.total || 0)) * 10);
   const activationKiCost = Math.max(0, Number(data.activationKiCost || 0));
   const totalKiCost = damageKiSpent + activationKiCost + qualityKiCost;
   const availableKi = getChargedKi(actor);
@@ -170,10 +179,16 @@ export async function rollAttack(actor, attackType, data = {}) {
   const teamAttackContribs = actor.system.combatState?.pending?.teamAttack ?? [];
   const teamAttackBonus = teamAttackContribs.reduce((sum, contrib) => sum + Math.max(0, Number(contrib?.bonus || 0)), 0);
   const teamAttackDice = teamAttackContribs.reduce((sum, contrib) => sum + Math.max(0, Number(contrib?.bonusDice || 0)), 0);
-  const teamAttackQualities = teamAttackContribs.map(contrib => contrib?.qualities).filter(Boolean).join("; ");
+  // A helper's Super / Full Power / True is held back here: it only boosts the share they contribute
+  // (see teamAttackSpecialDice), never the main fighter's own attack.
+  const teamAttackQualities = teamAttackContribs
+    .flatMap(contrib => String(contrib?.qualities ?? "").split(/[;,]/))
+    .map(quality => quality.trim())
+    .filter(quality => quality && !specialFraction(parseQualityRatings(quality)))
+    .join("; ");
   if (teamAttackQualities) data.qualities = [data.qualities, teamAttackQualities].filter(Boolean).join("; ");
   const qualityRatings = parseQualityRatings(data.qualities, embeddedQualities);
-  const homingDice = homingAttackBonusDice(data.qualities, { attackType, defenseType: data.defenseType ?? "evasion", embeddedQualities });
+  const homingDice = homingAttackBonusDice(data.qualities, { defenseType: data.defenseType ?? "evasion", embeddedQualities });
   const baseDamageDice = Math.round(config.damageBase(actor, data));
   const activeDice = getActiveAttackBonusDice(actor, attackType, baseDamageDice);
   const allOut = actor.system.combatState?.pending?.allOut === true;
@@ -183,8 +198,11 @@ export async function rollAttack(actor, attackType, data = {}) {
   // total again to damage dice and to modifier capacity. Ki cost for these is charged when they
   // are embedded qualities (embeddedQualityKiCost), matching how other embedded qualities work.
   const abilityTotal = Number(skill.total || 0);
-  const specialAttackFraction = (qualityRatings.super > 0 ? 0.25 : 0) + (qualityRatings.fullPower > 0 ? 0.5 : 0) + (qualityRatings.true > 0 ? 1 : 0);
-  const specialAttackDamageDice = Math.round(abilityTotal * specialAttackFraction);
+  // The main fighter's own special modifiers cover the whole Team Attack, contributed shares
+  // included. A modifier that both the fighter and a helper bring counts once on that share.
+  const teamAttackSpecialDice = teamAttackContribs.reduce((sum, contrib) =>
+    sum + Math.round(Math.max(0, Number(contrib?.bonus || 0)) * specialFraction(qualityRatings, parseQualityRatings(contrib?.qualities ?? ""))), 0);
+  const specialAttackDamageDice = Math.round(abilityTotal * specialFraction(qualityRatings)) + teamAttackSpecialDice;
   const specialCapacityBonus = Math.floor(specialAttackDamageDice / (attackType === "weapon" ? 20 : 10));
   const damageDice = Math.max(0, Math.round(baseDamageDice + bonusDice + kiDice + activeDice + allOutDamageBonus + specialAttackDamageDice + teamAttackDice));
   const attackRoll = await new Roll(`${3 + homingDice}d6 + ${Number(skill.total || 0)} + ${allOutAttackBonus} + ${teamAttackBonus}`).evaluate();
@@ -216,7 +234,7 @@ export async function rollAttack(actor, attackType, data = {}) {
   const manualQualities = String(data.qualities || "").trim();
   const auditNotes = [];
   if (manualQualities) auditNotes.push(`Manual Qualities: ${manualQualities}`);
-  if (qualityRatings.homing && attackType !== "power") auditNotes.push("Homing was included on a non-Power attack; GM should confirm this is allowed.");
+  if (qualityRatings.homing && !["power", "weapon"].includes(attackType)) auditNotes.push("Homing was included on an attack that is not Power or Weapon; GM should confirm this is allowed.");
   if ((data.defenseType ?? "evasion") === "deflect" && attackType !== "power") auditNotes.push("Deflect was selected against a non-Power attack; GM should confirm this is allowed.");
 
   // Control qualities land a condition rather than damage, so the card offers effects-only buttons.
@@ -274,6 +292,7 @@ export async function rollAttack(actor, attackType, data = {}) {
       `All Out damage dice: ${allOutDamageBonus}`,
       ...(teamAttackContribs.length ? [`Team Attack bonus: +${teamAttackBonus} attack, +${teamAttackDice} damage dice (${teamAttackContribs.map(contrib => `${contrib.assister || "Ally"} ${contrib.label || ""}`.trim()).join(", ")})`] : []),
       ...(teamAttackQualities ? [`Team Attack qualities: ${teamAttackQualities}`] : []),
+      ...(teamAttackSpecialDice ? [`Team Attack Super/Full Power/True dice: ${teamAttackSpecialDice}`] : []),
       ...(specialAttackDamageDice ? [`Special modifier bonus dice: ${specialAttackDamageDice}`, `Special modifier capacity bonus: ${specialCapacityBonus}`] : []),
       `Deadly rating: ${qualityRatings.deadly}`,
       `Modifier capacity: ${modifierCount}/${capacity}`,
@@ -305,6 +324,8 @@ export async function rollAttack(actor, attackType, data = {}) {
           targetedActorUuids,
           attackTotal: attackRoll.total,
           attackResult: attackRoll.result ?? attackRoll.formula,
+          // What the Homing dice added, so a Deflect can roll against the total without them.
+          homingTotal: attackDiceResults.slice(3).reduce((sum, die) => sum + die, 0),
           qualitiesText: data.qualities || "",
           // Techniques flagged "deals no damage" keep that behaviour wherever damage is applied
           // from later (Take Damage, Apply to All, etc.), not just at roll time.

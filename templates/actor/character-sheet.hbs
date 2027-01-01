@@ -115,7 +115,7 @@
 
   <nav class="dbzf-tabs">
     {{#each tabs as |tab|}}
-      <button type="button" class="dbzf-tab" data-action="tab" data-tab="{{tab.key}}" data-state="{{#if tab.active}}active{{/if}}">{{tab.label}}</button>
+      <button type="button" class="dbzf-tab" data-action="show-tab" data-tab="{{tab.key}}" data-state="{{#if tab.active}}active{{/if}}">{{tab.label}}</button>
     {{/each}}
   </nav>
 
@@ -160,7 +160,7 @@
               <svg class="dbzf-icon" aria-hidden="true"><use href="{{ui.sprite}}#dbzf-action-run"></use></svg>Run
               <span class="dbzf-readout">{{ui.runMeters}} m</span>
             </button>
-            <button type="button" class="dbzf-btn dbzf-btn--outline" data-action="team-attack" title="Ready an Action: the targeted fighter gains 10% of a chosen Skill total" {{#unless system.combatState.actionAvailable}}disabled{{/unless}}>
+            <button type="button" class="dbzf-btn dbzf-btn--outline" data-action="team-attack" title="Ready an Action: the targeted fighter gains 10% of a chosen Skill total and of its damage dice" {{#unless system.combatState.actionAvailable}}disabled{{/unless}}>
               <svg class="dbzf-icon" aria-hidden="true"><use href="{{ui.sprite}}#dbzf-action-team-attack"></use></svg>Team Attack
             </button>
             <button type="button" class="dbzf-btn dbzf-btn--outline" data-action="travel" title="Long-distance Ki flight">

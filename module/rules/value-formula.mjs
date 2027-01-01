@@ -122,7 +122,7 @@ export function resolveReference(rawReference, system, self = null) {
   return null;
 }
 
-export function resolveValueFormula(rawFormula, system, { warn = false, self = null, barePercentLiteral = false } = {}) {
+export function resolveValueFormula(rawFormula, system, { warn = false, self = null, barePercentLiteral = false, keepDecimals = false } = {}) {
   const raw = String(rawFormula ?? "").trim();
   if (!raw) return null;
 
@@ -174,7 +174,7 @@ export function resolveValueFormula(rawFormula, system, { warn = false, self = n
     else console.warn(message);
   }
 
-  return Math.round(total);
+  return keepDecimals ? Math.round(total * 10000) / 10000 : Math.round(total);
 }
 
 // Percent Bonus reads the number AS a percentage of the thing it is changing, so a bare "25%" in
@@ -182,6 +182,12 @@ export function resolveValueFormula(rawFormula, system, { warn = false, self = n
 // +53 and then apply +18: the 53 was being fed back in as "+53 percent".
 export function readsValueAsPercent(effect) {
   return effect?.mode === "percent";
+}
+
+// Multiply and Percent Bonus scale a stat and round the RESULT, so rounding the factor itself would
+// turn a formula of "1.5" into x2 and "0.4" into x0.
+export function keepsDecimals(effect) {
+  return effect?.mode === "multiply" || effect?.mode === "percent";
 }
 
 // The value of the stat a target path points at, for "self". Skills and characteristics resolve to
@@ -209,7 +215,8 @@ export function selfValueForTarget(system, target) {
 export function effectValue(effect, system, { self = null } = {}) {
   const resolved = resolveValueFormula(effect?.valueFormula, system, {
     self,
-    barePercentLiteral: readsValueAsPercent(effect)
+    barePercentLiteral: readsValueAsPercent(effect),
+    keepDecimals: keepsDecimals(effect)
   });
   return resolved === null ? toNumber(effect?.value) : resolved;
 }

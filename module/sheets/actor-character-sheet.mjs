@@ -12,6 +12,7 @@ import { activateBoost, deactivateBoost } from "../rules/boosts.mjs";
 import { removeCondition, rollConditionSave, conditionSummary, labelCondition } from "../rules/status-effects.mjs";
 import { capturePartState, restorePartState, withScrollPreserved } from "./scroll-preservation.mjs";
 import { needsGmRelay, requestGmAction } from "../rules/gm-relay.mjs";
+import { DBZF_QUALITIES, parseQualityRatings } from "../rules/qualities.mjs";
 
 const { ActorSheetV2 } = foundry.applications.sheets;
 const { HandlebarsApplicationMixin } = foundry.applications.api;
@@ -155,11 +156,22 @@ const ITEM_SECTION_META = {
 // A Team Attack assist shares 10% of each contributed quality's rating (rounded up, so a rating of
 // 1 still passes something along). Returns the shared text plus the parsed ratings.
 function shareQualities(text) {
-  const raw = String(text || "").trim();
+  // "Attack, Full Power" is one quality, so drop the prefix before its comma splits it in two.
+  const raw = String(text || "").replace(/attack,\s*/gi, "").trim();
   if (!raw) return { text: "", ratings: {} };
   const ratings = {};
   const parts = [];
   for (const chunk of raw.split(/[;,]/)) {
+    // Read known qualities the way attacks do, so "+Homing 1" and "Deadly x4" are shared too.
+    const known = Object.entries(parseQualityRatings(chunk)).filter(([, rating]) => rating > 0);
+    if (known.length) {
+      for (const [key, rating] of known) {
+        const shared = Math.max(1, Math.ceil(rating * 0.1));
+        ratings[key] = shared;
+        parts.push(`${DBZF_QUALITIES[key].label.replace(/^Attack,\s*/, "")} ${shared}`);
+      }
+      continue;
+    }
     const match = /^\s*([A-Za-z ,]+?)\s*(\d+)?\s*$/.exec(chunk);
     if (!match) continue;
     const name = match[1].trim();
@@ -377,7 +389,7 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
         valueTitle: style.boosted
           ? `Effective rank: base rank ${skill.data.rank} boosted to ${skill.data.effectiveRank}`
           : "Effective rank equals base rank",
-        totalTitle: `${skill.data.effectiveRank} effective rank + ${skill.data.value} ${skill.characteristic}`
+        totalTitle: `${skill.data.effectiveRank} effective rank + ${skill.data.value} ${skill.characteristic}${skill.data.dodgeBonus ? ` + ${skill.data.dodgeBonus} Dodge (this Phase)` : ""}`
       };
     });
 
@@ -502,7 +514,8 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
 
     event.preventDefault();
     const action = button.dataset.action;
-    if (action === "tab") return this.#setTab(button.dataset.tab);
+    // Not named "tab": Foundry handles that action itself and throws without a tab group.
+    if (action === "show-tab") return this.#setTab(button.dataset.tab);
     if (action === "roll-skill") return this.#withScroll(() => rollSkill(this.actor, button.dataset.skill));
     if (action === "roll-custom-skill") return this.#withScroll(() => rollCustomSkill(this.actor, Number(button.dataset.index)));
     if (action === "custom-skill-add") return this.#addCustomSkill();
@@ -535,7 +548,7 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
     if (action === "item-to-chat") return this.#itemToChat(button.dataset.itemId);
     if (action === "item-toggle-active") return this.#toggleOwnedItem(button.dataset.itemId);
     if (action === "item-delete") {
-      return this.#withScroll(() => this.actor.deleteEmbeddedDocuments("Item", [button.dataset.itemId]));
+      return this.actor.items.get(button.dataset.itemId)?.deleteDialog();
     }
   }
 
@@ -698,7 +711,7 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
   }
 
   // Team Attack Action: ready an Action to support a main fighter, who gains 10% of the
-  // assisting character's chosen Skill total. Target the main fighter to name them on the card.
+  // assisting character's chosen Skill total and damage dice. Target the main fighter to name them on the card.
   async #teamAttack() {
     const skills = [
       { key: "fighting", label: "Fighting", total: Number(this.actor.system.skills?.fighting?.total || 0) },
@@ -711,15 +724,19 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
     (this.actor.system.customSkills ?? []).forEach((skill, index) => {
       skills.push({ key: `custom:${index}`, label: skill.name || `Custom Skill ${index + 1}`, total: Number(skill.total || 0) });
     });
+    // A custom skill deals its own total in damage dice; the rest use the count on their attack button.
+    for (const skill of skills) {
+      skill.dice = skill.key.startsWith("custom:") ? skill.total : attackDamageDicePreview(this.actor, skill.key);
+    }
     const targetToken = Array.from(game.user?.targets ?? [])[0] ?? null;
     const mainFighter = targetToken?.actor?.name ?? "the main fighter";
-    const options = skills.map(skill => `<option value="${skill.key}">${escapeHtml(skill.label)} (${skill.total})</option>`).join("");
+    const options = skills.map(skill => `<option value="${skill.key}">${escapeHtml(skill.label)} (${skill.total}, ${skill.dice}d6)</option>`).join("");
     const techniques = this.actor.items.filter(item => item.type === "technique");
     const techniqueOptions = [`<option value="">None</option>`]
       .concat(techniques.map(technique => `<option value="${technique.id}">${escapeHtml(technique.name)}</option>`)).join("");
     const content = `
       <div class="dbzf-attack-dialog dbzf-dialog-form dbzf-team-attack">
-        <p class="dbzf-dialog-hint">Ready an Action to join a Team Attack. ${escapeHtml(mainFighter)} gains 10% of your chosen Skill's total, plus 10% of any qualities you contribute.</p>
+        <p class="dbzf-dialog-hint">Ready an Action to join a Team Attack. ${escapeHtml(mainFighter)} gains 10% of your chosen Skill's total on the attack roll and 10% of its damage dice, plus 10% of any qualities you contribute. Super, Full Power and True boost only your share of the damage, unless the main fighter uses one too.</p>
         <label><span>Contribute Skill</span><select name="skillKey">${options}</select></label>
         <label><span>Contribute Technique</span><select name="techniqueId">${techniqueOptions}</select></label>
         <label><span>Contribute Qualities</span><input type="text" name="qualities" placeholder="e.g. Deadly 4; Rapid 2" /></label>
@@ -731,11 +748,14 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
       const technique = data.techniqueId ? this.actor.items.get(data.techniqueId) : null;
       return this.#withScroll(async () => {
         if (!await spendAction(this.actor)) return null;
-        // The assist contributes 10% of the chosen Skill total, plus the technique's extra dice,
-        // and 10% of each contributed quality's rating (rounded up so a rating of 1 still counts).
+        // The assist contributes 10% of the chosen Skill total, 10% of its damage dice (at least one
+        // die, if it has any), the technique's extra dice, and 10% of each contributed quality's rating (rounded up so a rating of 1 still counts).
         const skillContribution = Math.round(Number(chosen?.total || 0) * 0.1);
         const techniqueDice = Math.max(0, Number(technique?.system?.extraDice || 0));
-        const qualitiesText = [data.qualities, technique?.system?.qualities].filter(Boolean).join("; ");
+        const skillDice = chosen.dice > 0 ? Math.max(1, Math.round(chosen.dice * 0.1)) : 0;
+        const embeddedText = (technique?.system?.embeddedQualities ?? [])
+          .map(quality => `${String(quality.name || quality.key || "").replace(/^Attack,\s*/i, "")} ${Number(quality.rating || 1)}`).join("; ");
+        const qualitiesText = [data.qualities, technique?.system?.qualities, embeddedText].filter(Boolean).join("; ");
         const sharedQualities = shareQualities(qualitiesText);
         const contribution = skillContribution;
         const target = targetToken?.actor ?? null;
@@ -744,7 +764,7 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
           label: chosen?.label || "Skill",
           bonus: contribution,
           techniqueName: technique?.name || "",
-          bonusDice: techniqueDice,
+          bonusDice: skillDice + techniqueDice,
           qualities: sharedQualities.text
         };
         let applied = false;
@@ -759,13 +779,13 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
           applied = true;
         }
         const outcomeRow = applied
-          ? `<dt>Applied To</dt><dd>${escapeHtml(target.name)}: +${contribution} to next attack</dd>`
+          ? `<dt>Applied To</dt><dd>${escapeHtml(target.name)}: +${contribution} to next attack, +${assist.bonusDice} damage dice</dd>`
           : (target
             ? `<dt>Target</dt><dd>${escapeHtml(target.name)} (could not be applied; GM should add manually)</dd>`
             : `<dt>Target</dt><dd>None selected (target the main fighter to auto-apply)</dd>`);
         await ChatMessage.create({
           speaker: ChatMessage.getSpeaker({ actor: this.actor }),
-          content: `<article class="dbzf-chat-card" data-kind="reaction"><header><h3>Team Attack</h3><p>${escapeHtml(this.actor.name)} readies to support ${escapeHtml(target?.name || mainFighter)}.</p></header><dl class="dbzf-chat-grid"><dt>Contributed Skill</dt><dd>${escapeHtml(chosen?.label || "Skill")} (${Number(chosen?.total || 0)})</dd><dt>Attack Bonus</dt><dd>+${contribution} (10%)</dd>${technique ? `<dt>Technique</dt><dd>${escapeHtml(technique.name)} (+${techniqueDice} dice)</dd>` : ""}${sharedQualities.text ? `<dt>Shared Qualities</dt><dd>${escapeHtml(sharedQualities.text)}</dd>` : ""}${outcomeRow}<dt>Resource</dt><dd>Action readied</dd></dl><details><summary>Team Attack</summary><p>The supported fighter gains 10% of the assisting character's chosen Skill total on their next attack roll, any contributed technique's extra dice, and 10% of each contributed quality's rating.</p></details></article>`
+          content: `<article class="dbzf-chat-card" data-kind="reaction"><header><h3>Team Attack</h3><p>${escapeHtml(this.actor.name)} readies to support ${escapeHtml(target?.name || mainFighter)}.</p></header><dl class="dbzf-chat-grid"><dt>Contributed Skill</dt><dd>${escapeHtml(chosen?.label || "Skill")} (${Number(chosen?.total || 0)})</dd><dt>Attack Bonus</dt><dd>+${contribution} (10%)</dd><dt>Damage Dice</dt><dd>+${skillDice}d6 (10% of ${chosen.dice}d6)</dd>${technique ? `<dt>Technique</dt><dd>${escapeHtml(technique.name)} (+${techniqueDice} dice)</dd>` : ""}${sharedQualities.text ? `<dt>Shared Qualities</dt><dd>${escapeHtml(sharedQualities.text)}</dd>` : ""}${outcomeRow}<dt>Resource</dt><dd>Action readied</dd></dl><details><summary>Team Attack</summary><p>The supported fighter gains 10% of the assisting character's chosen Skill total on their next attack roll, 10% of that Skill's damage dice, any contributed technique's extra dice, and 10% of each contributed quality's rating. A contributed Super, Full Power or True adds dice for this share only; one used by the supported fighter covers the whole Team Attack.</p></details></article>`
         });
         return true;
       });
@@ -817,21 +837,28 @@ export class DBZFCharacterSheet extends HandlebarsApplicationMixin(ActorSheetV2)
   async #applyTransformationTokenArt(previous, next) {
     const art = this.actor.system.transformation?.tokenArt ?? {};
     const baseArt = this.actor.system.transformation?.baseTokenArt || "";
-    const nextArt = next === "base" ? (baseArt || this.actor.prototypeToken?.texture?.src || "") : (art[next] || "");
+    // An unlinked token's sheet only ever changes its own token, never the shared prototype.
+    const ownToken = this.actor.isToken ? this.actor.token : null;
+    const currentArt = (ownToken?._source ?? this.actor.prototypeToken)?.texture?.src || "";
+    const nextArt = next === "base" ? (baseArt || currentArt) : (art[next] || "");
     if (!nextArt) return;
 
-    const updates = { "prototypeToken.texture.src": nextArt };
+    const updates = ownToken ? {} : { "prototypeToken.texture.src": nextArt };
     // Remember the pre-transformation art the first time a form is entered from Base.
     if (previous === "base" && next !== "base" && !baseArt) {
-      updates["system.transformation.baseTokenArt"] = this.actor.prototypeToken?.texture?.src || "";
+      updates["system.transformation.baseTokenArt"] = currentArt;
     }
     await this.actor.update(updates);
+    if (ownToken) {
+      await ownToken.update({ "texture.src": nextArt });
+      return;
+    }
 
     // Update tokens already placed on the current scene so the change is visible immediately.
     const scene = canvas?.scene;
     if (!scene) return;
     const tokenUpdates = scene.tokens
-      .filter(token => token.actorId === this.actor.id && !token.actorLink === false)
+      .filter(token => token.actorId === this.actor.id && token.actorLink)
       .map(token => ({ _id: token.id, "texture.src": nextArt }));
     if (tokenUpdates.length) await scene.updateEmbeddedDocuments("Token", tokenUpdates);
   }

@@ -35,6 +35,7 @@ import { DBZF_EFFECT_MODES, DBZF_EFFECT_TARGETS } from "./module/rules/effect-ta
 import { DBZF_SPECIES, getSpeciesChoices } from "./module/rules/species.mjs";
 import { DBZF_STARTER_CONTENT } from "./module/rules/starter-content.mjs";
 import { seedGmGuideCompendium, seedRulebookCompendium, seedStarterCompendia, unlockSystemCompendia } from "./module/rules/compendium-seeder.mjs";
+import { onPrototypeLinked, onTokenLinked } from "./module/rules/token-links.mjs";
 import { migrateOnReady, pendingMigrationVersions, registerMigrationSetting, runWorldMigration } from "./module/rules/migrations.mjs";
 
 const SYSTEM_ID = "dbz-fuzion-calibrated";
@@ -126,14 +127,15 @@ Hooks.once("init", () => {
   CONFIG.Item.dataModels.armor = ArmorData;
   CONFIG.Item.dataModels.consumable = ConsumableData;
 
-  Actors.unregisterSheet("core", ActorSheet);
+  const { Actors, Items } = foundry.documents.collections;
+  Actors.unregisterSheet("core", foundry.appv1.sheets.ActorSheet);
   Actors.registerSheet("dbz-fuzion-calibrated", DBZFCharacterSheet, {
     types: ["character"],
     makeDefault: true,
     label: "DBZ Fuzion Character Sheet"
   });
 
-  Items.unregisterSheet("core", ItemSheet);
+  Items.unregisterSheet("core", foundry.appv1.sheets.ItemSheet);
   Items.registerSheet("dbz-fuzion-calibrated", DBZFItemSheet, {
     makeDefault: true,
     label: "DBZ Fuzion Item Sheet"
@@ -174,8 +176,7 @@ const RELAY_ACTIONS = {
 };
 
 function attachChatDamageButtons(message, html) {
-  const root = html instanceof HTMLElement ? html : html?.[0] ?? null;
-  if (!root) return;
+  const root = html;
   // Mark the message wrapper so the system stylesheet can darken Foundry's default light message
   // frame around our cards, without a :has() selector or touching non-system messages.
   if (root.querySelector(".dbzf-chat-card")) root.classList.add("dbzf-chat-message");
@@ -232,7 +233,6 @@ function bindOnce(button, handler) {
 }
 
 Hooks.on("renderChatMessageHTML", attachChatDamageButtons);
-Hooks.on("renderChatMessage", attachChatDamageButtons);
 
 // The icon sprite is injected into the document instead of referenced as an external file. An
 // external `<use href="file.svg#id">` does not inherit the host document's `color`, so every icon
@@ -262,6 +262,12 @@ Hooks.on("updateActor", (actor, changed) => {
   const gm = game.users.activeGM;
   if (gm ? !gm.isSelf : !actor.isOwner) return;
   statusEffects.syncConditionStatuses(actor);
+});
+
+// Keep "Link Actor Data" on placed tokens and on the actor's prototype from drifting apart.
+Hooks.on("updateToken", (token, changed, options, userId) => onTokenLinked(token, changed, userId));
+Hooks.on("updateActor", (actor, changed, options, userId) => {
+  if (!options.skipLinkPrompt) onPrototypeLinked(actor, changed, userId);
 });
 
 // A GM toggling an icon in the token HUD should add/remove the real system condition.

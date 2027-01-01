@@ -144,11 +144,17 @@ function distanceForMach(mach) {
   return DBZF_MACH_DISTANCE[mach] ?? { miles: Math.round(128 * mach), km: Math.round(206 * mach), note: "" };
 }
 
+function escapeHtml(value) {
+  const div = document.createElement("div");
+  div.textContent = value ?? "";
+  return div.innerHTML;
+}
+
 function travelCard(actor, travel, kiRemaining) {
   const distance = travel.miles === null ? travel.distanceNote : `${travel.miles} miles / ${travel.km} km`;
   return `
     <article class="dbzf-chat-card" data-kind="action">
-      <header><h3>Mach Travel</h3><p>${actor.name}</p></header>
+      <header><h3>Mach Travel</h3><p>${escapeHtml(actor.name)}</p></header>
       <dl class="dbzf-chat-grid">
         <dt>Speed</dt><dd>${travel.mach ? `Mach ${travel.mach}` : "Sub-Mach"}</dd>
         <dt>Duration</dt><dd>${travel.minutes} minutes (${travel.intervals} interval(s))</dd>

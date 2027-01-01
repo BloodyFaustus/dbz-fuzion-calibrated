@@ -29,6 +29,7 @@ export async function spendReaction(actor, { warn = true } = {}) {
 
 export async function resetPhase(actor) {
   await actor.update({
+    "system.combatState.pending.dodge": false,
     "system.combatState.actionAvailable": true,
     "system.combatState.reactionAvailable": true
   });
@@ -40,6 +41,10 @@ export async function restartPhases(actor) {
     "system.combatState.phaseCounter": 1,
     "system.combatState.roundCounter": 1,
     "system.combatState.phasesSinceRecovery": 0,
+    "system.combatState.pending.dodge": false,
+    "system.combatState.pending.breakFree": false,
+    "system.combatState.pending.allOut": false,
+    "system.combatState.pending.teamAttack": [],
     "system.combatState.actionAvailable": true,
     "system.combatState.reactionAvailable": true,
     "system.combatState.temporaryCharacteristics": []
@@ -57,6 +62,7 @@ export async function advancePhase(actor) {
   const updateData = {
     "system.combatState.phaseCounter": phaseCounter,
     "system.combatState.phasesSinceRecovery": phasesSinceRecovery,
+    "system.combatState.pending.dodge": false,
     "system.combatState.actionAvailable": true,
     "system.combatState.reactionAvailable": true
   };

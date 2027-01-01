@@ -37,7 +37,7 @@
               <select class="dbzf-effect-mode" name="system.effects.{{index}}.mode" data-effect-field="mode">
                 {{selectOptions ../effectModes selected=effect.mode valueAttr="key" labelAttr="label"}}
               </select>
-              <input class="dbzf-input--num dbzf-effect-value" name="system.effects.{{index}}.value" data-effect-field="value" type="number" value="{{effect.value}}" title="Flat value" />
+              <input class="dbzf-input--num dbzf-effect-value" name="system.effects.{{index}}.value" data-effect-field="value" type="number" step="any" value="{{effect.value}}" title="Flat value" />
               <input class="dbzf-input--code dbzf-effect-formula" name="system.effects.{{index}}.valueFormula" data-effect-field="valueFormula" type="text" value="{{effect.valueFormula}}"
                      placeholder="e.g. 25%(evasion)"
                      title="Used INSTEAD of the flat Value box when filled in.&#10;25%(evasion) = 25% of the Evasion TOTAL. 25%(self) = 25% of whatever this row targets, so it works per-skill on an 'All' target. evasion = the whole total. evasion.rank = ranks only. A trailing 'total' is fine: 25%(evasion total).&#10;A bare 25% means 25% of Battle Power, except under Percent Bonus where it means 25 percent.&#10;Applies: {{effect.valueDisplay}}" />
@@ -206,6 +206,7 @@
           <div class="dbzf-field"><span class="dbzf-label">Sense Detection</span><input class="dbzf-input--code" name="system.senseDetectionMode" type="text" value="{{system.senseDetectionMode}}" /></div>
           <div class="dbzf-field"><span class="dbzf-label">XP Multiplier</span><input name="system.xpMultiplier" type="number" step="0.01" class="dbzf-input--num" value="{{system.xpMultiplier}}" /></div>
           <div class="dbzf-field"><span class="dbzf-label">Fight XP Multiplier</span><input name="system.xpFightMultiplier" type="number" step="0.01" class="dbzf-input--num" value="{{system.xpFightMultiplier}}" /></div>
+          <div class="dbzf-field"><span class="dbzf-label">Lost Fight XP Multiplier</span><input name="system.xpLossMultiplier" type="number" step="0.01" class="dbzf-input--num" value="{{system.xpLossMultiplier}}" /></div>
         </div>
         <div class="dbzf-field"><span class="dbzf-label">Traits</span><input name="system.traits" type="text" value="{{system.traits}}" /></div>
         <div class="dbzf-editor-field"><span class="dbzf-label">Rules Text</span><prose-mirror name="system.rulesText" value="{{system.rulesText}}" toggled>{{{enriched.rulesText}}}</prose-mirror></div>

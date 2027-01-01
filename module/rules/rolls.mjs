@@ -1,3 +1,5 @@
+import { clearPending } from "./combat-state.mjs";
+
 export const DBZF_SKILL_LABELS = {
   fighting: "Fighting",
   power: "Power",
@@ -15,12 +17,19 @@ export async function rollSkill(actor, skillKey, options = {}) {
   }
 
   const label = options.label ?? `${DBZF_SKILL_LABELS[skillKey] ?? skillKey} Check`;
-  return rollCheck(actor, label, skill.total, {
-    formulaLabel: `3d6 + ${skill.total}`,
+  // Break Free primes +50% on the next Body check; it is spent by this roll.
+  const breakFree = skillKey === "body" && actor.system.combatState?.pending?.breakFree === true;
+  const breakFreeBonus = breakFree ? Math.round(skill.total * 0.5) : 0;
+  const total = skill.total + breakFreeBonus;
+  if (breakFree) await clearPending(actor, "breakFree");
+  return rollCheck(actor, label, total, {
+    formulaLabel: `3d6 + ${total}`,
     breakdown: [
       `Rank: ${skill.effectiveRank}`,
       `Characteristic: ${skill.value}`,
-      `Total: ${skill.total}`
+      ...(skill.dodgeBonus ? [`Dodge (+50%): ${skill.dodgeBonus}`] : []),
+      ...(breakFreeBonus ? [`Break Free (+50%): ${breakFreeBonus}`] : []),
+      `Total: ${total}`
     ]
   });
 }

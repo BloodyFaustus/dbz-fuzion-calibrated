@@ -1,4 +1,5 @@
 import { DBZF_EFFECT_MODES, DBZF_EFFECT_TARGETS } from "../rules/effect-targets.mjs";
+import { activateBoost, deactivateBoost } from "../rules/boosts.mjs";
 import { capturePartState, restorePartState, withScrollPreserved } from "./scroll-preservation.mjs";
 
 const { ItemSheetV2 } = foundry.applications.sheets;
@@ -177,6 +178,14 @@ export class DBZFItemSheet extends HandlebarsApplicationMixin(ItemSheetV2) {
     if (field.name.startsWith("system.embeddedQualities.")) return this.#withScroll(() => this.#saveQualityRow(field));
 
     const value = this.#fieldValue(field);
+    // Same path as the boost's toggle on the character sheet. Writing the checkbox straight to the
+    // item skipped its cost and left the duration at 0, so the boost never ran out.
+    const owner = this.item.parent;
+    if (this.item.type === "boost" && field.name === "system.active" && owner instanceof Actor) {
+      await this.#withScroll(() => value ? activateBoost(owner, this.item, { render: true }) : deactivateBoost(owner, this.item, { render: true }));
+      field.checked = this.item.system.active;
+      return;
+    }
     const updateData = foundry.utils.expandObject({ [field.name]: value });
     if (this.item.type === "armor" && field.name === "system.bonusHits" && !this.item.system.destroyed && Number(this.item.system.currentHits || 0) <= 0) {
       updateData.system.currentHits = Number(value || 0);
